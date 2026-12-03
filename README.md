@@ -1,6 +1,6 @@
 # Myanmar Earthquake Tracker
 
-A Flutter app that shows recent earthquakes around Myanmar using the free USGS feed.
+A Flutter app that shows recent earthquakes around Myanmar using free earthquake data from EMSC (with USGS as a backup).
 It displays "You are safe" when there has been no quake in the last 5 minutes, and
 a shaking "Are you OK?" alert when there has. Data refreshes every minute.
 
@@ -34,5 +34,5 @@ simulate one. "I'm OK" dismisses it.
 
 ## Settings
 
-All in the top of `lib/main.dart`: the feed URL, the Myanmar bounding box,
+All in the top of `lib/main.dart`: the data sources, the Myanmar bounding box,
 the 5-minute alert window and the refresh interval.
