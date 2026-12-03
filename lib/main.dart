@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -36,7 +37,7 @@ const double maxLon = 101.0;
 /// Show "Are you OK?" if the newest quake happened within this window.
 const Duration alertWindow = Duration(minutes: 5);
 
-/// How often the app checks USGS for new data.
+/// How often the app checks for new data.
 const Duration refreshInterval = Duration(minutes: 1);
 
 // ---------------------------------------------------------------------------
@@ -68,6 +69,7 @@ class Quake {
   final double lon;
   final double depthKm;
   final DateTime time;
+  final String magType;
 
   const Quake({
     required this.id,
@@ -77,6 +79,7 @@ class Quake {
     required this.lon,
     required this.depthKm,
     required this.time,
+    this.magType = '',
   });
 
   static double _toDouble(dynamic v) {
@@ -115,6 +118,7 @@ class Quake {
         lat: _toDouble(coords[1]),
         depthKm: depth,
         time: time,
+        magType: '${props['magtype'] ?? props['magType'] ?? ''}',
       );
     } catch (_) {
       return null;
@@ -123,6 +127,109 @@ class Quake {
 
   bool get inMyanmar =>
       lat >= minLat && lat <= maxLat && lon >= minLon && lon <= maxLon;
+
+  /// Cities sorted by distance from this quake.
+  List<({City city, double km})> nearestCities() {
+    final list = [
+      for (final c in cities) (city: c, km: distanceKm(lat, lon, c.lat, c.lon))
+    ]..sort((a, b) => a.km.compareTo(b.km));
+    return list;
+  }
+
+  /// "42 km NE of Mandalay"
+  String get nicePlace {
+    final n = nearestCities().first;
+    if (n.km < 10) return 'Near ${n.city.name}';
+    final dir = compass(n.city.lat, n.city.lon, lat, lon);
+    return '${n.km.round()} km $dir of ${n.city.name}';
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Places, distances and directions
+// ---------------------------------------------------------------------------
+
+class City {
+  final String name;
+  final double lat;
+  final double lon;
+  const City(this.name, this.lat, this.lon);
+}
+
+/// Main towns in Myanmar plus big towns just across the border.
+const List<City> cities = [
+  City('Yangon', 16.841, 96.174),
+  City('Mandalay', 21.959, 96.089),
+  City('Naypyidaw', 19.763, 96.079),
+  City('Bago', 17.335, 96.481),
+  City('Mawlamyine', 16.491, 97.628),
+  City('Pathein', 16.779, 94.732),
+  City('Taunggyi', 20.789, 97.038),
+  City('Sittwe', 20.146, 92.898),
+  City('Myitkyina', 25.387, 97.396),
+  City('Monywa', 22.108, 95.136),
+  City('Magway', 20.150, 94.933),
+  City('Lashio', 22.936, 97.750),
+  City('Sagaing', 21.879, 95.980),
+  City('Dawei', 14.082, 98.192),
+  City('Hakha', 22.642, 93.605),
+  City('Loikaw', 19.674, 97.209),
+  City('Hpa-An', 16.891, 97.633),
+  City('Kalay', 23.189, 94.058),
+  City('Pyay', 18.825, 95.222),
+  City('Myeik', 12.439, 98.600),
+  City('Bhamo', 24.267, 97.233),
+  City('Meiktila', 20.878, 95.858),
+  City('Kengtung', 21.292, 99.608),
+  City('Hkamti', 26.000, 95.700),
+  City('Chiang Mai', 18.788, 98.985),
+  City('Chiang Rai', 19.911, 99.841),
+  City('Imphal', 24.817, 93.937),
+  City('Aizawl', 23.727, 92.718),
+  City('Kohima', 25.675, 94.109),
+  City('Shillong', 25.579, 91.893),
+  City('Chittagong', 22.357, 91.783),
+  City('Ruili', 24.012, 97.851),
+  City('Tengchong', 25.022, 98.490),
+];
+
+double _rad(double d) => d * math.pi / 180;
+
+/// Great-circle distance in km.
+double distanceKm(double lat1, double lon1, double lat2, double lon2) {
+  final dLat = _rad(lat2 - lat1);
+  final dLon = _rad(lon2 - lon1);
+  final a = math.pow(math.sin(dLat / 2), 2) +
+      math.cos(_rad(lat1)) * math.cos(_rad(lat2)) * math.pow(math.sin(dLon / 2), 2);
+  return 6371 * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
+}
+
+/// Direction from point 1 to point 2, e.g. "NE".
+String compass(double lat1, double lon1, double lat2, double lon2) {
+  final y = math.sin(_rad(lon2 - lon1)) * math.cos(_rad(lat2));
+  final x = math.cos(_rad(lat1)) * math.sin(_rad(lat2)) -
+      math.sin(_rad(lat1)) * math.cos(_rad(lat2)) * math.cos(_rad(lon2 - lon1));
+  final deg = (math.atan2(y, x) * 180 / math.pi + 360) % 360;
+  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  return dirs[((deg + 22.5) ~/ 45) % 8];
+}
+
+/// Badge colours by how a quake feels.
+Color magColor(double m) {
+  if (m < 3) return Colors.blueGrey.shade400;
+  if (m < 4) return Colors.amber.shade600;
+  if (m < 5) return Colors.orange.shade800;
+  return Colors.red.shade700;
+}
+
+Color magTextColor(double m) => m >= 3 && m < 4 ? Colors.black87 : Colors.white;
+
+String magLabel(double m) {
+  if (m < 3) return 'Rarely felt';
+  if (m < 4) return 'Often felt, no damage';
+  if (m < 5) return 'Felt widely, light damage possible';
+  if (m < 6) return 'Can damage weak buildings';
+  return 'Strong, can cause serious damage';
 }
 
 class EarthquakeHomePage extends StatefulWidget {
@@ -141,6 +248,7 @@ class _EarthquakeHomePageState extends State<EarthquakeHomePage> {
   String? _acknowledgedId;
   DateTime? _lastChecked;
   String _source = '';
+  double _minMag = 0; // list filter: 0 = all, 3 = M3+, 4 = M4+
   Timer? _timer;
 
   @override
@@ -334,22 +442,14 @@ class _EarthquakeHomePageState extends State<EarthquakeHomePage> {
               ),
             ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
             child: Text(
-              'Earthquakes in Myanmar region · past 30 days (${_quakes.length})',
-              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+              'Earthquakes near Myanmar · past 30 days',
+              style: Theme.of(context).textTheme.titleMedium,
             ),
           ),
-          if (_quakes.isEmpty)
-            const Padding(
-              padding: EdgeInsets.all(24),
-              child: Text(
-                'No earthquakes recorded in this area in the past 30 days.',
-                textAlign: TextAlign.center,
-              ),
-            )
-          else
-            ..._quakes.map(_buildQuakeTile),
+          _buildFilter(),
+          ..._buildGroupedList(),
         ],
       ),
     );
@@ -414,7 +514,7 @@ class _EarthquakeHomePageState extends State<EarthquakeHomePage> {
           if (q != null) ...[
             const SizedBox(height: 8),
             Text(
-              'M${q.mag.toStringAsFixed(1)} · ${q.place}\n${_timeAgo(q.time)}',
+              'M${q.mag.toStringAsFixed(1)} · ${q.nicePlace}\n${_timeAgo(q.time)}',
               textAlign: TextAlign.center,
             ),
           ],
@@ -443,33 +543,229 @@ class _EarthquakeHomePageState extends State<EarthquakeHomePage> {
     );
   }
 
-  Widget _buildQuakeTile(Quake q) {
-    final color = q.mag < 4.0
-        ? Colors.green
-        : q.mag < 5.0
-            ? Colors.orange
-            : Colors.red;
-    return Card(
-      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-      child: ListTile(
-        leading: CircleAvatar(
-          backgroundColor: color,
+  Widget _buildFilter() {
+    int count(double m) => _quakes.where((q) => q.mag >= m).length;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: SegmentedButton<double>(
+        showSelectedIcon: false,
+        segments: [
+          ButtonSegment(value: 0, label: Text('All (${count(0)})')),
+          ButtonSegment(value: 3, label: Text('M3+ (${count(3)})')),
+          ButtonSegment(value: 4, label: Text('M4+ (${count(4)})')),
+        ],
+        selected: {_minMag},
+        onSelectionChanged: (v) => setState(() => _minMag = v.first),
+      ),
+    );
+  }
+
+  String _dayLabel(DateTime t) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final day = DateTime(t.year, t.month, t.day);
+    final diff = today.difference(day).inDays;
+    if (diff == 0) return 'Today';
+    if (diff == 1) return 'Yesterday';
+    return DateFormat('EEE d MMM').format(t);
+  }
+
+  List<Widget> _buildGroupedList() {
+    final shown = _quakes.where((q) => q.mag >= _minMag).toList();
+    if (shown.isEmpty) {
+      return [
+        Padding(
+          padding: const EdgeInsets.all(24),
           child: Text(
-            q.mag.toStringAsFixed(1),
-            style: const TextStyle(
-              color: Colors.white,
-              fontWeight: FontWeight.bold,
-            ),
+            _quakes.isEmpty
+                ? 'No earthquakes recorded in this area in the past 30 days.'
+                : 'No earthquakes of this size in the past 30 days.',
+            textAlign: TextAlign.center,
           ),
         ),
-        title: Text(q.place, style: const TextStyle(fontWeight: FontWeight.w600)),
-        subtitle: Text(
-          '${DateFormat('yyyy-MM-dd HH:mm').format(q.time)} (${_timeAgo(q.time)})\n'
-          'Depth ${q.depthKm.toStringAsFixed(0)} km · '
-          '${q.lat.toStringAsFixed(2)}, ${q.lon.toStringAsFixed(2)}',
-        ),
-        isThreeLine: true,
+      ];
+    }
+    final widgets = <Widget>[];
+    String? lastDay;
+    for (final q in shown) {
+      final day = _dayLabel(q.time);
+      if (day != lastDay) {
+        widgets.add(Container(
+          width: double.infinity,
+          color: Theme.of(context).colorScheme.surfaceContainerHighest,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+          child: Text(
+            day.toUpperCase(),
+            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                  letterSpacing: 0.8,
+                  fontWeight: FontWeight.w700,
+                ),
+          ),
+        ));
+        lastDay = day;
+      } else {
+        widgets.add(const Divider(height: 1, indent: 88));
+      }
+      widgets.add(_buildQuakeRow(q));
+    }
+    return widgets;
+  }
+
+  Widget _magBadge(double m, {double size = 56}) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: magColor(m),
+        borderRadius: BorderRadius.circular(12),
       ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Text(
+            m.toStringAsFixed(1),
+            style: TextStyle(
+              color: magTextColor(m),
+              fontSize: size * 0.36,
+              fontWeight: FontWeight.w800,
+              height: 1.0,
+            ),
+          ),
+          Text(
+            'MAG',
+            style: TextStyle(
+              color: magTextColor(m).withOpacity(0.8),
+              fontSize: size * 0.16,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 1,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildQuakeRow(Quake q) {
+    final theme = Theme.of(context);
+    return InkWell(
+      onTap: () => _showDetails(q),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        child: Row(
+          children: [
+            _magBadge(q.mag),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          q.nicePlace,
+                          style: theme.textTheme.titleMedium
+                              ?.copyWith(fontWeight: FontWeight.w600),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(_timeAgo(q.time), style: theme.textTheme.bodySmall),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Depth ${q.depthKm.toStringAsFixed(0)} km · '
+                    '${DateFormat('EEE d MMM, HH:mm').format(q.time)}',
+                    style: theme.textTheme.bodySmall
+                        ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showDetails(Quake q) {
+    final near = q.nearestCities().take(3).toList();
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (context) {
+        final theme = Theme.of(context);
+        Widget row(String label, String value) => Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: 110,
+                    child: Text(label,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant)),
+                  ),
+                  Expanded(child: Text(value, style: theme.textTheme.bodyMedium)),
+                ],
+              ),
+            );
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    _magBadge(q.mag, size: 64),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(q.nicePlace,
+                              style: theme.textTheme.titleLarge
+                                  ?.copyWith(fontWeight: FontWeight.w700)),
+                          const SizedBox(height: 2),
+                          Text(magLabel(q.mag), style: theme.textTheme.bodyMedium),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                row('Time',
+                    '${DateFormat('EEEE d MMMM yyyy, HH:mm').format(q.time)} (${_timeAgo(q.time)})'),
+                row('Magnitude',
+                    '${q.mag.toStringAsFixed(1)}${q.magType.isEmpty ? '' : ' (${q.magType})'}'),
+                row('Depth', '${q.depthKm.toStringAsFixed(0)} km'),
+                row('Region', q.place),
+                row('Coordinates',
+                    '${q.lat.toStringAsFixed(3)}, ${q.lon.toStringAsFixed(3)}'),
+                row('Nearest towns',
+                    near.map((n) => '${n.city.name} ${n.km.round()} km').join('\n')),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    icon: const Icon(Icons.map_outlined),
+                    label: const Text('Open in Google Maps'),
+                    onPressed: () => launchUrl(
+                      Uri.parse(
+                          'https://www.google.com/maps/search/?api=1&query=${q.lat},${q.lon}'),
+                      mode: LaunchMode.externalApplication,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
