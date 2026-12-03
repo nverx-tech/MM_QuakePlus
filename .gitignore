@@ -1,0 +1,8 @@
+.dart_tool/
+.packages
+build/
+flutter/
+.vercel/
+.idea/
+*.iml
+pubspec.lock
