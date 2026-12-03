@@ -10,9 +10,20 @@ import 'package:intl/intl.dart';
 // Settings
 // ---------------------------------------------------------------------------
 
-/// USGS feed: all M2.5+ earthquakes worldwide in the past 30 days.
-/// (Outside the US, USGS mostly records M2.5+ events anyway.)
-const String feedUrl =
+/// Main source: EMSC (European-Mediterranean Seismological Centre).
+/// It includes reports from India's and Thailand's seismic networks, so it
+/// lists many more small Myanmar quakes than USGS does.
+String emscUrl() {
+  final start = DateTime.now().toUtc().subtract(const Duration(days: 30));
+  final day = start.toIso8601String().substring(0, 10);
+  return 'https://www.seismicportal.eu/fdsnws/event/1/query?format=json'
+      '&minlatitude=$minLat&maxlatitude=$maxLat'
+      '&minlongitude=$minLon&maxlongitude=$maxLon'
+      '&starttime=$day&orderby=time&limit=1000';
+}
+
+/// Backup source if EMSC is down: USGS (mostly M4+ outside the US).
+const String usgsUrl =
     'https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_month.geojson';
 
 /// Rough bounding box around Myanmar. It also catches border areas of
@@ -73,20 +84,37 @@ class Quake {
     return double.tryParse('$v') ?? 0.0;
   }
 
+  /// "MEGHALAYA - ASSAM REGION, INDIA" -> "Meghalaya - Assam Region, India"
+  static String _titleCase(String s) {
+    if (s != s.toUpperCase()) return s;
+    return s.toLowerCase().replaceAllMapped(
+        RegExp(r"(^|[\s\-,(])([a-z])"),
+        (m) => '${m[1]}${m[2]!.toUpperCase()}');
+  }
+
+  /// Reads one GeoJSON feature from either EMSC or USGS.
   static Quake? fromFeature(dynamic f) {
     try {
       final props = f['properties'] as Map<String, dynamic>;
       final coords = f['geometry']['coordinates'] as List;
       final rawTime = props['time'];
-      final millis = rawTime is num ? rawTime.toInt() : int.parse('$rawTime');
+      // USGS gives milliseconds; EMSC gives an ISO date string.
+      final time = rawTime is num
+          ? DateTime.fromMillisecondsSinceEpoch(rawTime.toInt())
+          : DateTime.parse('$rawTime').toLocal();
+      final depth = props['depth'] != null
+          ? _toDouble(props['depth'])
+          : (coords.length > 2 ? _toDouble(coords[2]).abs() : 0.0);
+      final place = (props['place'] ?? props['flynn_region'] ?? 'Unknown location')
+          .toString();
       return Quake(
-        id: '${f['id']}',
-        place: (props['place'] as String?) ?? 'Unknown location',
+        id: '${f['id'] ?? props['unid']}',
+        place: _titleCase(place),
         mag: _toDouble(props['mag']),
         lon: _toDouble(coords[0]),
         lat: _toDouble(coords[1]),
-        depthKm: coords.length > 2 ? _toDouble(coords[2]) : 0.0,
-        time: DateTime.fromMillisecondsSinceEpoch(millis),
+        depthKm: depth,
+        time: time,
       );
     } catch (_) {
       return null;
@@ -112,6 +140,7 @@ class _EarthquakeHomePageState extends State<EarthquakeHomePage> {
   Quake? _alertQuake;
   String? _acknowledgedId;
   DateTime? _lastChecked;
+  String _source = '';
   Timer? _timer;
 
   @override
@@ -127,16 +156,29 @@ class _EarthquakeHomePageState extends State<EarthquakeHomePage> {
     super.dispose();
   }
 
+  Future<List<dynamic>> _download(String url) async {
+    final res = await http
+        .get(Uri.parse(url))
+        .timeout(const Duration(seconds: 20));
+    if (res.statusCode == 204) return const []; // no quakes found
+    if (res.statusCode != 200) {
+      throw Exception('Server returned ${res.statusCode}');
+    }
+    final data = json.decode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+    return (data['features'] as List?) ?? const [];
+  }
+
   Future<void> _fetch() async {
     try {
-      final res = await http
-          .get(Uri.parse(feedUrl))
-          .timeout(const Duration(seconds: 20));
-      if (res.statusCode != 200) {
-        throw Exception('Server returned ${res.statusCode}');
+      List<dynamic> features;
+      String source;
+      try {
+        features = await _download(emscUrl());
+        source = 'EMSC';
+      } catch (_) {
+        features = await _download(usgsUrl);
+        source = 'USGS';
       }
-      final data = json.decode(res.body) as Map<String, dynamic>;
-      final features = (data['features'] as List?) ?? const [];
       final quakes = features
           .map(Quake.fromFeature)
           .whereType<Quake>()
@@ -150,6 +192,7 @@ class _EarthquakeHomePageState extends State<EarthquakeHomePage> {
         _loading = false;
         _error = null;
         _lastChecked = DateTime.now();
+        _source = source;
         _updateStatus();
       });
     } catch (e) {
@@ -285,7 +328,7 @@ class _EarthquakeHomePageState extends State<EarthquakeHomePage> {
               padding: const EdgeInsets.only(bottom: 8),
               child: Text(
                 'Last checked ${DateFormat('HH:mm:ss').format(_lastChecked!)}'
-                ' · updates every ${refreshInterval.inMinutes} min',
+                ' · source $_source · updates every ${refreshInterval.inMinutes} min',
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: Colors.grey),
               ),
