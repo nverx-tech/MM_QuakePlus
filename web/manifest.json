@@ -1,0 +1,12 @@
+{
+  "name": "Myanmar Earthquake Tracker",
+  "short_name": "Quake MM",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#2e7d32",
+  "description": "Latest earthquakes in Myanmar with safety alerts",
+  "orientation": "portrait-primary",
+  "prefer_related_applications": false,
+  "icons": []
+}
